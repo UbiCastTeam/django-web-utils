@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+import sys
 import time
+from unittest import mock
 
 from django.conf import settings
 import pytest
@@ -330,3 +332,97 @@ def test_write_file_atomically__owner_not_kept(tmp_dir, monkeypatch):
     # The file has been written directly (not replaced)
     assert real_stat(path).st_ino == initial_inode
     assert [p.name for p in tmp_dir.iterdir()] == ['settings_override.py']
+
+
+@pytest.fixture()
+def uwsgi_mock(monkeypatch):
+    uwsgi = mock.Mock()
+    uwsgi.masterpid.return_value = 1234
+    uwsgi.reload.return_value = True
+    monkeypatch.setitem(sys.modules, 'uwsgi', uwsgi)
+    sleep = mock.Mock()
+    monkeypatch.setattr(settings_utils.time, 'sleep', sleep)
+    uwsgi.sleep = sleep
+    return uwsgi
+
+
+def test_reload_uwsgi__not_in_uwsgi(monkeypatch):
+    # Importing a module set to None in "sys.modules" raises an ImportError
+    monkeypatch.setitem(sys.modules, 'uwsgi', None)
+    sleep = mock.Mock()
+    monkeypatch.setattr(settings_utils.time, 'sleep', sleep)
+    assert settings_utils._reload_uwsgi() is False
+    sleep.assert_not_called()
+
+
+def test_reload_uwsgi__no_master(uwsgi_mock):
+    uwsgi_mock.masterpid.return_value = 0
+    assert settings_utils._reload_uwsgi() is False
+    uwsgi_mock.reload.assert_not_called()
+    uwsgi_mock.sleep.assert_not_called()
+
+
+def test_reload_uwsgi__failed(uwsgi_mock):
+    uwsgi_mock.reload.return_value = None
+    assert settings_utils._reload_uwsgi() is False
+    uwsgi_mock.reload.assert_called_once_with()
+    uwsgi_mock.sleep.assert_not_called()
+
+
+def test_reload_uwsgi(uwsgi_mock):
+    assert settings_utils._reload_uwsgi() is True
+    uwsgi_mock.reload.assert_called_once_with()
+    uwsgi_mock.sleep.assert_called_once_with(settings_utils.UWSGI_RELOAD_DELAY)
+
+
+def test_set_settings__uwsgi_reload(uwsgi_mock):
+    success, msg = settings_utils.set_settings(TEST=True)
+    assert success, msg
+    uwsgi_mock.reload.assert_called_once_with()
+    uwsgi_mock.sleep.assert_called_once_with(settings_utils.UWSGI_RELOAD_DELAY)
+
+    # No reload when the file content is unchanged
+    uwsgi_mock.reset_mock()
+    success, msg = settings_utils.set_settings(TEST=True)
+    assert success, msg
+    uwsgi_mock.reload.assert_not_called()
+    uwsgi_mock.sleep.assert_not_called()
+
+
+def test_set_settings__uwsgi_no_reload_on_write_error(uwsgi_mock, monkeypatch):
+    def fake_write(*args):
+        raise PermissionError('Permission denied')
+
+    monkeypatch.setattr(settings_utils, '_write_file_atomically', fake_write)
+    success, msg = settings_utils.set_settings(TEST=True)
+    assert not success, msg
+    uwsgi_mock.reload.assert_not_called()
+
+
+def test_remove_settings__uwsgi_reload(uwsgi_mock, override_file):
+    success, msg = settings_utils.remove_settings('BOOL')
+    assert success, msg
+    uwsgi_mock.reload.assert_called_once_with()
+    uwsgi_mock.sleep.assert_called_once_with(settings_utils.UWSGI_RELOAD_DELAY)
+
+    # No reload when the setting is not in the file
+    uwsgi_mock.reset_mock()
+    success, msg = settings_utils.remove_settings('BOOL')
+    assert success, msg
+    uwsgi_mock.reload.assert_not_called()
+
+
+def test_remove_settings__uwsgi_reload_file_deleted(uwsgi_mock):
+    path = Path(settings.OVERRIDE_PATH)
+    path.write_text('A = 1\n')
+    success, msg = settings_utils.remove_settings('A')
+    assert success, msg
+    # The file is deleted when no settings remain
+    assert not path.exists()
+    uwsgi_mock.reload.assert_called_once_with()
+
+
+def test_remove_settings__uwsgi_no_override(uwsgi_mock):
+    success, msg = settings_utils.remove_settings('TEST')
+    assert success, msg
+    uwsgi_mock.reload.assert_not_called()

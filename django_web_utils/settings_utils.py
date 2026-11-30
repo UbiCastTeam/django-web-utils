@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 from typing import Any
 
 from django.conf import ENVIRONMENT_VARIABLE, settings
@@ -18,6 +19,9 @@ from django.utils.translation import gettext as _
 from django_web_utils.files_utils import backup_file
 
 logger = logging.getLogger('djwutils.settings_utils')
+
+# Delay in seconds to wait after a uWSGI reload request
+UWSGI_RELOAD_DELAY = 0.1
 
 
 def backup_settings() -> Path | None:
@@ -31,6 +35,35 @@ def backup_settings() -> Path | None:
 
 def _is_valid_setting_name(key: str) -> bool:
     return bool(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', key))
+
+
+def _reload_uwsgi() -> bool:
+    """
+    Ask the uWSGI master process to gracefully reload the workers, so that the
+    changes of the settings override file are applied right away.
+    The "touch-reload" uWSGI option is not enough on its own: the master checks
+    the file modification only periodically, so the request following the
+    change (for example the one after a redirection) can be handled by a worker
+    which has not been reloaded yet and which still uses the previous settings.
+    A short delay is added after the reload request to let the master signal
+    the other workers before the response is sent.
+    Nothing is done when not running in a uWSGI process with a master process
+    (tests, development server, daemons, etc.).
+    Returns True if the reload has been requested.
+    """
+    try:
+        import uwsgi
+    except ImportError:
+        return False
+    if not uwsgi.masterpid():
+        logger.info('The uWSGI master process is not enabled, the settings changes cannot be reloaded.')
+        return False
+    logger.info('Requesting a reload of uWSGI to apply the settings changes.')
+    if not uwsgi.reload():
+        logger.warning('Failed to request a reload of uWSGI to apply the settings changes.')
+        return False
+    time.sleep(UWSGI_RELOAD_DELAY)
+    return True
 
 
 def _write_file_atomically(path: Path, content: str) -> None:
@@ -160,10 +193,12 @@ def set_settings(**data: Any) -> tuple[bool, str]:
         except OSError as e:
             logger.warning('Unable to write configuration file. %s', e)
             return False, '%s %s' % (_('Unable to write configuration file:'), e)
+        _reload_uwsgi()
 
     msg = _('Your changes have been applied. The service will be reloaded in a few seconds to make them effective.')
-    # The service reload should be handled with the "touch-reload" uwsgi
-    # parameter (should be set with the settings override path).
+    # The uWSGI reload is requested by `_reload_uwsgi` when running in uWSGI.
+    # The "touch-reload" uWSGI parameter (set with the settings override path)
+    # is still needed for changes made by other processes (commands, daemons).
     return True, msg
 
 
@@ -218,10 +253,12 @@ def remove_settings(*keys: str) -> tuple[bool, str]:
             except OSError as err:
                 logger.warning('Unable to write configuration file. %s', err)
                 return False, '%s %s' % (_('Unable to write configuration file:'), err)
+            _reload_uwsgi()
 
     msg = _('Your changes have been applied. The service will be reloaded in a few seconds to make them effective.')
-    # The service reload should be handled with the "touch-reload" uwsgi
-    # parameter (should be set with the settings override path).
+    # The uWSGI reload is requested by `_reload_uwsgi` when running in uWSGI.
+    # The "touch-reload" uWSGI parameter (set with the settings override path)
+    # is still needed for changes made by other processes (commands, daemons).
     return True, msg
 
 
