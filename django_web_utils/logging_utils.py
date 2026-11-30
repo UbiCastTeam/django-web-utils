@@ -6,6 +6,8 @@ from django.conf import settings
 from django.core.cache import cache
 from django.utils.log import AdminEmailHandler
 
+from django_web_utils.db_utils import is_db_connection_error
+
 try:
     import pygments
     from pygments.formatters import Terminal256Formatter, TerminalTrueColorFormatter
@@ -77,18 +79,15 @@ class IgnoreDatabaseErrors(logging.Filter):
     def filter(self, record):
         """
         Ignore database connection errors (OperationalError)
-        Like:
-            OperationalError: could not connect to server: Connection refused
-            OperationalError: server closed the connection unexpectedly
-            OperationalError: SSL SYSCALL error: EOF detected
+        Other operational errors (like deadlocks) are not ignored.
+        See "is_db_connection_error" for details.
         """
         try:
-            err_class = record.exc_info[0].__name__ if record.exc_info is not None else 'None'
+            error = record.exc_info[1] if record.exc_info is not None else None
+            return not is_db_connection_error(error)
         except Exception as e:
             logger.warning('IgnoreDatabaseErrors: Failed to parse error type: %s (record: %s).', e, record)
             return True
-        else:
-            return err_class != 'OperationalError'
 
 
 class IgnoreNoSpaceLeftErrors(logging.Filter):

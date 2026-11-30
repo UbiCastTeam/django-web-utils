@@ -9,6 +9,8 @@ from sentry_sdk.integrations.excepthook import ExcepthookIntegration
 from sentry_sdk.integrations.logging import ignore_logger_for_events, LoggingIntegration
 from sentry_sdk.types import Event, Hint
 
+from django_web_utils.db_utils import is_db_connection_error
+
 logger = logging.getLogger('djwutils.sentry_utils')
 
 # Additional terms to filter values which could contain personal data (like IP addresses or user names)
@@ -128,12 +130,9 @@ class ThrottledFilteredSentryReporter:
                 # Like:
                 #     UnreadablePostError: error during read(---) on wsgi.input
                 return None
-            if exc_type.__name__ == 'OperationalError':
+            if is_db_connection_error(exc_value):
                 # Ignore database connection errors (OperationalError)
-                # Like:
-                #     OperationalError: could not connect to server: Connection refused
-                #     OperationalError: server closed the connection unexpectedly
-                #     OperationalError: SSL SYSCALL error: EOF detected
+                # Other operational errors (like deadlocks) are reported.
                 return None
             if isinstance(exc_value, OSError) and exc_value.errno == errno.ENOSPC:
                 # Ignore no space left errors (OSError)
