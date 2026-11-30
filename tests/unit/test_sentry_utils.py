@@ -1,10 +1,13 @@
 import errno
 from unittest.mock import patch, PropertyMock
 
+import psycopg
 import pytest
 import sentry_sdk
 
 from django_web_utils.sentry_utils import ThrottledFilteredSentryReporter
+
+from .test_db_utils import get_django_error
 
 
 @pytest.fixture()
@@ -72,14 +75,17 @@ class UnreadablePostError(Exception):
     pass
 
 
-class OperationalError(Exception):
-    pass
-
-
 @pytest.mark.parametrize('error, report_expected', [
     pytest.param(ValueError('nope'), True, id='ValueError'),
     pytest.param(UnreadablePostError('nope'), False, id='UnreadablePostError'),
-    pytest.param(OperationalError('nope'), False, id='OperationalError'),
+    pytest.param(
+        get_django_error(psycopg.OperationalError('server closed the connection unexpectedly')), False,
+        id='OperationalError-connection'
+    ),
+    pytest.param(
+        get_django_error(psycopg.errors.DeadlockDetected('deadlock detected')), True,
+        id='OperationalError-deadlock'
+    ),
     pytest.param(OSError(errno.ENOENT, 'nope'), True, id='OSError'),
     pytest.param(OSError(errno.ENOSPC, 'No space left on device'), False, id='OSError-NoSpace'),
     pytest.param(FileNotFoundError(errno.ENOENT, 'nope'), True, id='FileNotFoundError'),
