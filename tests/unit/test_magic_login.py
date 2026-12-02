@@ -3,12 +3,16 @@ import re
 from unittest import mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.messages import get_messages
+from django.contrib.sessions.middleware import SessionMiddleware
 from django.core import mail
 from django.urls import reverse
 import pytest
 from testproject.testapp.views import CustomMagicLoginView
+
+from django_web_utils.magic_login.views import MagicLinkStatus
 
 pytestmark = pytest.mark.django_db
 
@@ -139,7 +143,6 @@ def test_request_cooldown(client):
     assert len(mail.outbox) == 1
 
 
-
 @pytest.mark.usefixtures('filled_file')
 def test_request_cooldown__reset_on_send_failure(client):
     with mock.patch('django_web_utils.magic_login.views.send_emails', return_value=(False, 'SMTP error')):
@@ -153,6 +156,74 @@ def test_request_cooldown__reset_on_send_failure(client):
     response = client.post(reverse('testapp:magic_login'), {'email': 'magic@example.com'})
     assert response.status_code == 302
     assert len(mail.outbox) == 1
+
+
+def _get_api_request(rf):
+    # A request as received by an API view, with a session but without the messages framework
+    request = rf.post('/api/magic/', {'email': 'magic@example.com'})
+    SessionMiddleware(lambda *args: None).process_request(request)
+    return request
+
+
+@pytest.mark.usefixtures('filled_file')
+def test_send_link(rf, client):
+    request = _get_api_request(rf)
+    status, msg = CustomMagicLoginView().send_link(
+        request, 'magic@example.com', '/admin/', link_path=reverse('testapp:magic_login')
+    )
+    assert status == MagicLinkStatus.SENT
+    assert msg == SENT_MSG
+    request.session.save()
+
+    # The link targets the given path, not the request path
+    url = _get_link(mail.outbox[0])
+    assert url.startswith('http://testserver/magic/?t=')
+    assert url.endswith('&next=%2Fadmin%2F')
+
+    # The link works in the session which requested it
+    client.cookies[settings.SESSION_COOKIE_NAME] = request.session.session_key
+    response = client.get(url.removeprefix('http://testserver'))
+    assert response.status_code == 302
+    assert response['Location'] == '/admin/'
+    assert client.session['_auth_user_id'] == str(User.objects.get(email='magic@example.com').id)
+
+
+@pytest.mark.usefixtures('filled_file')
+def test_send_link__request_path(rf):
+    request = _get_api_request(rf)
+    status, _msg = CustomMagicLoginView().send_link(request, 'magic@example.com', '/')
+    assert status == MagicLinkStatus.SENT
+    assert _get_link(mail.outbox[0]).startswith('http://testserver/api/magic/?t=')
+
+
+@pytest.mark.usefixtures('filled_file')
+def test_send_link__non_allowed_email(rf):
+    status, msg = CustomMagicLoginView().send_link(_get_api_request(rf), 'nope@example.com', '/')
+    assert status == MagicLinkStatus.SENT
+    assert msg == SENT_MSG
+    assert len(mail.outbox) == 0
+
+
+@pytest.mark.usefixtures('filled_file')
+def test_send_link__cooldown(rf):
+    view = CustomMagicLoginView()
+    status, _msg = view.send_link(_get_api_request(rf), 'magic@example.com', '/')
+    assert status == MagicLinkStatus.SENT
+    status, msg = view.send_link(_get_api_request(rf), 'magic@example.com', '/')
+    assert status == MagicLinkStatus.COOLDOWN
+    assert msg == (
+        'A link has already been requested recently for this email address, please wait a moment before retrying.'
+    )
+    assert len(mail.outbox) == 1
+
+
+@pytest.mark.usefixtures('filled_file')
+def test_send_link__error(rf):
+    with mock.patch('django_web_utils.magic_login.views.send_emails', return_value=(False, 'SMTP error')):
+        status, msg = CustomMagicLoginView().send_link(_get_api_request(rf), 'magic@example.com', '/')
+    assert status == MagicLinkStatus.ERROR
+    assert msg == 'Failed to send the email. Please try again later.'
+
 
 def _get_link(email):
     match = re.match(r'.*<a href="([^"]+)" target="_blank">.*', email.body, re.DOTALL)
