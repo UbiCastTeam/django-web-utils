@@ -1,3 +1,4 @@
+from enum import StrEnum
 import hashlib
 import json
 import logging
@@ -21,6 +22,12 @@ from django_web_utils.magic_login.forms import RequestMagicLoginForm
 from django_web_utils.magic_login.tokens import generate_token
 
 logger = logging.getLogger(__name__)
+
+
+class MagicLinkStatus(StrEnum):
+    SENT = 'sent'
+    COOLDOWN = 'cooldown'
+    ERROR = 'error'
 
 
 class MagicLoginView(View):
@@ -127,8 +134,28 @@ class MagicLoginView(View):
 
     def process_email(self, request: HttpRequest, email: str) -> bool:
         """
-        Send a login link if the email is allowed.
+        Send a login link if the email is allowed and add the resulting message with the messages framework.
         The response is the same whether the email is allowed or not to avoid disclosing allowed addresses.
+        """
+        status, msg = self.send_link(request, email, self.get_next_url(request))
+        if status == MagicLinkStatus.SENT:
+            messages.success(request, msg)
+        elif status == MagicLinkStatus.COOLDOWN:
+            messages.warning(request, msg)
+        else:
+            messages.error(request, msg)
+        return status == MagicLinkStatus.SENT
+
+    def send_link(
+        self, request: HttpRequest, email: str, next_url: str, link_path: str | None = None
+    ) -> tuple[MagicLinkStatus, str]:
+        """
+        Send a login link if the email is allowed.
+        The messages framework is not used, so this method can be used in an API view.
+        The `next_url` value must be a safe URL (see `get_next_url` and `is_safe_url`).
+        The `link_path` value is the path of the magic login view, the request path is used if not set.
+        Returns the status and the message to display to the user.
+        The status is `SENT` whether the email is allowed or not to avoid disclosing allowed addresses.
         """
         ip = request.META.get('REMOTE_ADDR')
         cache_key = None
@@ -136,28 +163,25 @@ class MagicLoginView(View):
             cache_key = 'djwutils-magic-login-' + hashlib.sha256(email.lower().encode('utf-8')).hexdigest()
             if not cache.add(cache_key, True, timeout=self.request_cooldown):
                 logger.warning('Too many requests for magic login link. IP: "%s", email: %r.', ip, email)
-                messages.warning(request, _(
+                return MagicLinkStatus.COOLDOWN, _(
                     'A link has already been requested recently for this email address, '
                     'please wait a moment before retrying.'
-                ))
-                return False
+                )
         users_info = self.get_users_info()
         info = users_info.get(email)
         sent_msg = _('If this email address is allowed, an email has been sent to it with the link to log in.')
         if not info:
             logger.warning('Invalid request for magic login link. IP: "%s", email: %r.', ip, email)
-            messages.success(request, sent_msg)
-            return True
+            return MagicLinkStatus.SENT, sent_msg
         info['email'] = email
         user = self.create_user(info)
         if not request.session.session_key or not request.session.exists(request.session.session_key):
             request.session.create()
         request.session['magic_login_id'] = user.id
         token = generate_token(user, request.session.session_key)
-        next_url = self.get_next_url(request)
         host = request.get_host()
         subject = _('Link to authenticate on %s') % host
-        link = f'{request.scheme}://{host}{request.path}?{urlencode({"t": token, "next": next_url})}'
+        link = f'{request.scheme}://{host}{link_path or request.path}?{urlencode({"t": token, "next": next_url})}'
         body = format_html(
             '{}<br/>\n<a href="{}" target="_blank">{}</a><br/>\n{}',
             _('Here is the link to log in on the site:'),
@@ -179,10 +203,8 @@ class MagicLoginView(View):
             if cache_key:
                 # Allow the user to retry immediately
                 cache.delete(cache_key)
-            messages.error(request, _('Failed to send the email. Please try again later.'))
-        else:
-            messages.success(request, sent_msg)
-        return success
+            return MagicLinkStatus.ERROR, _('Failed to send the email. Please try again later.')
+        return MagicLinkStatus.SENT, sent_msg
 
     def authenticate_user(self, request: HttpRequest) -> bool:
         if not request.session or not isinstance(request.session.get('magic_login_id'), int):
