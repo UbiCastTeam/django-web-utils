@@ -14,7 +14,7 @@ import nh3
 logger = logging.getLogger('djwutils.html_utils')
 
 # For any change in the constants below, please update the same constant in the JSU project:
-# https://github.com/UbiCastTeam/jsu/blob/main/vendors/tinymce/tinymce.custom.js
+# https://github.com/UbiCastTeam/jsu/blob/main/vendors/hugerte/hugerte.custom.js
 ALLOWED_TAGS = {
     'div', 'p', 'span', 'br', 'b', 'strong', 'i', 'em', 'u', 'sub', 'sup', 'a', 'ul', 'ol', 'li',
     'h1', 'h2', 'h3', 'h4', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'img', 'fieldset', 'legend',
