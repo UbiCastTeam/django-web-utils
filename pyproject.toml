@@ -37,7 +37,7 @@ ldap = [
 ]
 # Required by the "sentry_utils" module.
 sentry = [
-  "sentry-sdk >= 3.0.1",
+  "sentry-sdk >= 3.1.0",
 ]
 dev = [
   "psycopg[binary] >= 3.3.9",

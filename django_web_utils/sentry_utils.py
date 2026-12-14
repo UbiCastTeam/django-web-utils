@@ -22,7 +22,8 @@ class ThrottledFilteredSentryReporter:
     Class to filter and add a rate limit for error reports to Sentry.
 
     The "ignored_loggers" argument is a list of logger names for which no error report and no breadcrumb will be sent.
-    Wildcards are supported (for example "saml2.*"). Records of these loggers are still sent as Sentry logs.
+    Wildcards are supported (for example "saml2.*").
+    Log records are never sent as Sentry logs.
     """
     def __init__(
         self,
@@ -45,7 +46,7 @@ class ThrottledFilteredSentryReporter:
         integrations = [
             ExcepthookIntegration(),
             LoggingIntegration(
-                level=logging.INFO,  # Capture INFO and above as logs
+                level=None,  # Do not send log records as Sentry logs (enabled by default since sentry-sdk 3)
                 breadcrumb_level=logging.INFO,  # Capture INFO and above as breadcrumbs
                 event_level=logging.ERROR,  # Send ERROR records as events
             ),

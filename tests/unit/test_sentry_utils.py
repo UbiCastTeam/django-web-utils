@@ -34,7 +34,10 @@ def test_init(django_integration):
         assert client.is_active()
         assert client.options['data_collection']['user_info'] is False
         assert client.options['data_collection']['http_bodies'] == []
-        assert client.get_integration('logging') is not None
+        logging_integration = client.get_integration('logging')
+        assert logging_integration is not None
+        # Log records must not be sent as Sentry logs
+        assert logging_integration._logs_handler is None
         assert (client.get_integration('django') is not None) is django_integration
     finally:
         sentry_sdk.get_client().close()
