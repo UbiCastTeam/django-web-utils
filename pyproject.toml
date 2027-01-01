@@ -29,7 +29,7 @@ dependencies = [
 # Django is not a hard dependency to let projects manage their Django version,
 # but this library is only tested with the versions below.
 django = [
-  "django >= 6.1.3, < 6.2",
+  "django >= 6.1.4, < 6.2",
 ]
 # Required by the "ldap_utils" module.
 ldap = [
@@ -40,7 +40,7 @@ sentry = [
   "sentry-sdk >= 3.1.0",
 ]
 dev = [
-  "psycopg[binary] >= 3.3.9",
+  "psycopg[binary] >= 3.3.11",
   "pytest",
   "pytest-cov",
   "pytest-django",
